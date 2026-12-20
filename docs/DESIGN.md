@@ -20,11 +20,14 @@ SearXNG, a self-hosted metasearch engine that queries public engines such as Duc
 ```mermaid
 flowchart LR
     client["Client<br/>(agent, RAG pipeline, curl)"]
+    browser["Browser<br/>(landing page, dashboard)"]
 
     subgraph compose["docker compose"]
-        subgraph api["api container :8000"]
+        nginx["web container :8080 (published as :8000)<br/>nginx: React UI + reverse proxy"]
+        subgraph api["api container :8000 (internal)"]
             mw["Request logging<br/>+ security headers"]
-            auth["API key check<br/>+ rate limit per key"]
+            auth["Auth: API key or session<br/>+ rate limit per key/user"]
+            acct["Accounts API<br/>/api/auth, /api/keys, /api/usage"]
             h["Handlers<br/>internal/api"]
             rank["Ranking<br/>internal/rank"]
             ext["Page extractor<br/>internal/extract"]
@@ -35,13 +38,21 @@ flowchart LR
             wc["Web HTTP client<br/>blocks private IPs (SSRF guard)"]
         end
         searxng["searxng container :8080<br/>(not published)"]
+        pg[("postgres<br/>users, sessions,<br/>api_keys, usage_events")]
     end
 
     engines["Public search engines"]
     web["Web pages"]
     model["OpenAI-compatible LLM<br/>(optional)"]
 
-    client -->|JSON over HTTP| mw --> auth --> h
+    client -->|"JSON + Bearer key"| nginx
+    browser -->|"HTML/JS + session cookie"| nginx
+    nginx -->|"/search /extract /api/* /swagger"| mw
+    mw --> auth --> h
+    mw --> acct
+    auth --> pg
+    acct --> pg
+    h -.->|usage, in background| pg
     h --> sx
     h --> ext
     h --> rank
@@ -57,11 +68,14 @@ flowchart LR
 
 ### Components
 
-| Package | Responsibility |
+| Package (under `server/`) | Responsibility |
 |---|---|
 | `cmd/opensearch` | Loads the config, starts the HTTP server, and shuts down gracefully on SIGINT/SIGTERM (waits `REQUEST_TIMEOUT` + 10 s for in-flight requests). |
 | `internal/config` | Reads every setting from environment variables and applies defaults. An invalid value stops startup with a clear error. |
-| `internal/api` | Routes, request validation, API key checks, rate limiting, security headers, the search pipeline, the OpenAPI spec and Swagger UI. |
+| `internal/api` | Routes, request validation, authentication (static keys, user keys, sessions), rate limiting, security headers, the accounts API, the search pipeline, the OpenAPI spec and Swagger UI. |
+| `internal/auth` | bcrypt password hashing, random session tokens and API keys, SHA-256 token hashing. |
+| `internal/store` | Postgres access: users, sessions, API keys and usage. Applies `schema.sql` on start under an advisory lock. |
+| `web/` | React single-page app (Vite, MUI, lucide-react) and the nginx image that serves it and proxies the API. |
 | `internal/searx` | Calls the SearXNG JSON API (`/search?format=json`) and its `/healthz` endpoint. |
 | `internal/extract` | Builds the HTTP clients, including the SSRF guard. Downloads a page, decodes its charset, extracts the main content with readability, converts it to markdown or text, and caches the result. |
 | `internal/rank` | Splits text into chunks, scores them with BM25, and blends scores into one result score. |
@@ -201,10 +215,49 @@ Results keep the order of the input URLs. Each failure is reported in `failed_re
 reason (`HTTP 404`, `unsupported content type`, a timeout and so on). The request itself still
 returns 200.
 
-### 3.4 `GET /health`
+### 3.4 Sign-up, sign-in and API keys (web UI)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant N as nginx
+    participant A as API
+    participant P as Postgres
+
+    B->>N: GET / (landing page)
+    N-->>B: index.html + JS (served by nginx)
+    B->>N: POST /api/auth/signup {name, email, password}
+    N->>A: proxied (Host and X-Real-IP kept)
+    A->>A: same origin? under 10 attempts/min for this IP?<br/>sign-up open (first user, or ALLOW_SIGNUP)?
+    A->>P: INSERT user (bcrypt hash)
+    A->>P: INSERT session (SHA-256 of a random token)
+    A-->>B: 201 + Set-Cookie os_session (HttpOnly, SameSite=Lax)
+    B->>N: POST /api/keys {name} + cookie
+    N->>A: proxied
+    A->>P: INSERT api_key (SHA-256 of os_<random>)
+    A-->>B: the key: shown once, never stored
+    Note over B: the agent now calls /search with "Authorization: Bearer os_..."
+    B->>N: POST /api/auth/signout
+    N->>A: proxied
+    A->>P: DELETE session
+    A-->>B: cookie cleared
+```
+
+Every API request is authenticated in this order:
+
+1. **A static key** from `API_KEYS`, compared in constant time.
+2. **A user key** (`os_…`), found by its SHA-256 among unrevoked keys. Its `last_used_at` is updated.
+3. **The session cookie**, but only for same-origin requests. This is how the dashboard playground
+   calls `/search`.
+
+Calls made with a user key or a session are recorded in `usage_events` after the response is sent,
+and the Overview page summarises them.
+
+### 3.5 `GET /health`
 
 The handler calls SearXNG's `/healthz` with a 3 s timeout. It returns 200 with `ok: true` when
-SearXNG answers, and 503 with `ok: false` when it does not. `llm` shows whether an LLM is
+SearXNG answers (and Postgres, when configured), and 503 with `ok: false` when it does not. `llm` shows whether an LLM is
 configured. It does not call the LLM.
 
 ## 4. Ranking
@@ -234,7 +287,7 @@ split.
 ### BM25
 
 BM25 scores how well a text matches the query, taking into account term frequency, how rare each term is,
-and text length. It is implemented in `internal/rank` with these settings:
+and text length. It is implemented in `server/internal/rank` with these settings:
 
 - `k1 = 1.5`, `b = 0.75`
 - `idf = ln((N − df + 0.5) / (df + 0.5) + 1)`, which is always positive
@@ -301,7 +354,7 @@ its own context ends.
 ```mermaid
 flowchart TD
     R[Incoming request] --> H[Security headers set]
-    H --> P{"Public route?<br/>/health, /docs, /openapi.json"}
+    H --> P{"Public route?<br/>/health, /swagger, /openapi.json"}
     P -->|yes| OK[Serve]
     P -->|no| K{Valid API key?}
     K -->|no| U[401, logged with client address]
@@ -316,6 +369,12 @@ flowchart TD
 | Threat | Protection |
 |---|---|
 | Unauthorised use | API key required on every `POST`. Startup fails without `API_KEYS`, and keys must be at least 16 characters. Accepted in `Authorization: Bearer` (scheme case-insensitive) or `api_key` in the body. |
+| Stolen database | passwords are bcrypt (cost 12); session tokens and API keys are stored only as SHA-256 hashes of 256-bit random values |
+| Password guessing | 10 sign-in/sign-up attempts per minute per client IP; sign-in runs bcrypt even for unknown emails, so timing does not reveal which accounts exist |
+| CSRF on cookie-authenticated calls | `SameSite=Lax` cookie, plus the API refuses cookie auth when `Origin` is another site or `Sec-Fetch-Site` is `cross-site` |
+| Session theft through scripts | `HttpOnly` cookie; the UI's CSP allows only this origin's scripts |
+| Open redirect after sign-in | `?next=` only accepts paths inside the app |
+| Open sign-up on a public server | only the first account can sign up unless `ALLOW_SIGNUP=true` |
 | Key guessing via timing | every configured key is compared with `subtle.ConstantTimeCompare` |
 | Key leaks in logs | keys are never logged. The limiter and logs identify a key only by its position (`key:0`, `key:1`). |
 | Abuse or runaway agents | token-bucket rate limit per key (`RATE_LIMIT`, default 60/min), 429 with `Retry-After` |
@@ -325,7 +384,7 @@ flowchart TD
 | Exposed backend | SearXNG is only on the internal compose network. Only port 8000 is published. |
 | Container escape impact | static binary, distroless image, no shell, non-root user |
 
-`/health`, `/docs` and `/openapi.json` are public on purpose. They expose no data, and Swagger UI must
+`/health`, `/swagger` and `/openapi.json` are public on purpose (`/docs` is a page of the web UI). They expose no data, and Swagger UI must
 load the spec before you can enter a key with **Authorize**.
 
 The service speaks plain HTTP. In production, put it behind a TLS reverse proxy so keys are not
@@ -335,16 +394,47 @@ sent in clear text.
 
 ```mermaid
 flowchart LR
-    U[Clients] -->|":8000"| A["api<br/>Go binary, distroless, ~11 MB"]
-    A -->|"http://searxng:8080<br/>internal network"| S["searxng<br/>settings.yml: JSON on, limiter off"]
+    U[Browsers and API clients] -->|":8000 (PORT)"| W["web<br/>nginx-unprivileged<br/>React build + proxy"]
+    W -->|"api:8000<br/>internal network"| A["api<br/>Go binary, distroless, ~11 MB"]
+    A -->|"postgres:5432"| P[("postgres 17<br/>volume pgdata")]
+    A -->|"http://searxng:8080"| S["searxng<br/>settings.yml: JSON on, limiter off"]
     S --> I[(Internet)]
     A --> I
 ```
 
-- `docker compose up -d --build` builds the API image (multi-stage, `CGO_ENABLED=0`) and starts both
-  services.
+- `make up` (or `docker compose up -d --build`) builds two images and starts four services:
+  - the API image: multi-stage, `CGO_ENABLED=0`
+  - the web image: a Node build of the React app, then nginx
+- Only nginx is published. Because the UI and the API share one origin, the session cookie and the
+  API's origin check work without CORS.
+- nginx forwards the browser's `Host` header and sets `X-Real-IP`. The API trusts that header
+  (`TRUST_PROXY=true`) because the API is not reachable any other way. nginx's proxy timeout (120 s)
+  is longer than `REQUEST_TIMEOUT`, so the API, not nginx, ends slow requests.
+- Postgres keeps its data in the `pgdata` volume. The API applies `schema.sql` on every start, and
+  the schema is idempotent.
 - Configuration comes from `.env` (see `.env.example`). Compose passes it to the containers.
 - Logs are JSON lines on stdout (`log/slog`), one per request plus warnings for failed backends.
+
+### Development stack (`make dev`)
+
+```mermaid
+flowchart LR
+    B[Browser] -->|"127.0.0.1:5173"| V["web (dev)<br/>Vite dev server, HMR<br/>bind mount ./web"]
+    V -->|"proxy /api /search /extract …<br/>Host kept"| A["api (dev)<br/>air: rebuild + restart on change<br/>bind mount ./server"]
+    A --> P[("postgres<br/>127.0.0.1:5433")]
+    A --> S["searxng<br/>127.0.0.1:8888"]
+```
+
+- `docker-compose.dev.yml` overrides the same four services and runs as its own Compose project
+  (`opensearch-dev`). It has separate containers and volumes, so it never touches the production
+  stack or its data.
+- The web service's port list is replaced (`!override`), so the Vite dev server takes nginx's place.
+  The browser still sees one origin. Vite's proxy keeps the `Host` header (`changeOrigin: false`),
+  so the cookie and CSRF checks are the same as in production. `TRUST_PROXY` is off, because Vite
+  sends no `X-Real-IP`.
+- Air builds the binary to `/tmp/air` inside the container, and the Go caches are volumes, so
+  nothing is written into the source tree. Air sends SIGINT, so every reload goes through the
+  normal graceful shutdown.
 
 ## 9. Design choices
 
@@ -356,6 +446,9 @@ flowchart LR
 | Fetch 2 × `max_results` | gives re-ranking real choices without much extra latency |
 | Two HTTP clients (backend / web) | trusted backends may be private, but user-supplied URLs must never reach internal addresses |
 | Required API keys, fail at startup | a misconfigured deployment cannot accidentally run open to the network |
+| nginx in front, one origin | static files served efficiently, and cookies and CSRF checks work without CORS |
+| Hashed keys and sessions, keys shown once | a database leak does not expose working credentials |
+| Sign-up closed after the first account | a public deployment does not hand out free API keys by default |
 | In-memory LRU cache | nothing extra to run; agents often repeat queries within minutes |
 | Any OpenAI-compatible LLM | works with OpenAI, Ollama, vLLM, LM Studio and others through one code path |
 | Per-item failures, not request failures | agents get partial results instead of an error when one site is down |

@@ -1,0 +1,45 @@
+# Development override, used by the Makefile under its own project name
+# (opensearch-dev), so it never touches the production stack or its database.
+#
+#   make dev       -> everything in Docker with live reload:
+#                     web: Vite dev server on http://localhost:5173 (HMR)
+#                     api: Go under air, rebuilt on every .go/.sql/.json change
+#   make dev-deps  -> only Postgres + SearXNG, for running the API on the host
+#
+# Every published port is bound to 127.0.0.1.
+services:
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile.dev
+    environment:
+      API_PROXY_TARGET: http://api:8000
+    volumes:
+      - ./web:/web
+      - /web/node_modules
+    ports: !override
+      - "127.0.0.1:${DEV_WEB_PORT:-5173}:5173"
+
+  api:
+    build:
+      context: ./server
+      dockerfile: Dockerfile.dev
+    environment:
+      TRUST_PROXY: "false"
+    volumes:
+      - ./server:/src
+      - gomod:/go/pkg/mod
+      - gocache:/root/.cache/go-build
+    stop_grace_period: 10s
+
+  postgres:
+    ports:
+      - "127.0.0.1:${DEV_POSTGRES_PORT:-5433}:5432"
+
+  searxng:
+    ports:
+      - "127.0.0.1:${DEV_SEARXNG_PORT:-8888}:8080"
+
+volumes:
+  gomod:
+  gocache:

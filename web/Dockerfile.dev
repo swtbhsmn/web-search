@@ -1,0 +1,8 @@
+# Development image: the source is bind-mounted at /web and Vite serves it with
+# hot module reload. node_modules lives in a container volume, not on the host.
+FROM node:24-alpine
+WORKDIR /web
+COPY package.json package-lock.json ./
+RUN npm ci
+EXPOSE 5173
+CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
