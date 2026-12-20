@@ -1,0 +1,15 @@
+# Minimal SearXNG config: start from the defaults, enable the JSON API.
+use_default_settings: true
+
+server:
+  # Overridden by the SEARXNG_SECRET environment variable (see docker-compose.yml).
+  secret_key: "change-me"
+  # The limiter blocks bursts of API requests; this instance is private.
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json

@@ -1,0 +1,41 @@
+services:
+  # Metasearch backend. Not published: only the api service can reach it.
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    expose:
+      - "8080"
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me-to-a-long-random-string}
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - searxng
+    # Docker kills the container 10 s after SIGTERM by default. Give in-flight
+    # requests time to finish: must exceed REQUEST_TIMEOUT + 10 s.
+    stop_grace_period: 2m
+    ports:
+      - "8000:8000"
+    # Values come from .env (see .env.example); empty means "use the default".
+    environment:
+      SEARXNG_URL: http://searxng:8080
+      BIND: :8000
+      # Required: compose refuses to start without it.
+      API_KEYS: "${API_KEYS:?set API_KEYS in .env (generate one with: openssl rand -hex 32)}"
+      RATE_LIMIT: ${RATE_LIMIT:-60}
+      ALLOW_PRIVATE_URLS: ${ALLOW_PRIVATE_URLS:-false}
+      REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-90s}
+      FETCH_TIMEOUT: ${FETCH_TIMEOUT:-8s}
+      FETCH_CONCURRENCY: ${FETCH_CONCURRENCY:-16}
+      MAX_PAGE_BYTES: ${MAX_PAGE_BYTES:-3145728}
+      CACHE_TTL: ${CACHE_TTL:-15m}
+      CHUNK_SIZE: ${CHUNK_SIZE:-600}
+      USER_AGENT: ${USER_AGENT:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
