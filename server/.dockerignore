@@ -1,0 +1,4 @@
+# Build context is server/: only Go sources are needed.
+*.md
+bin
+.env

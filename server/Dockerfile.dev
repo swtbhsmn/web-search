@@ -1,0 +1,8 @@
+# Development image: the source is bind-mounted at /src and air rebuilds and
+# restarts the API whenever a .go, .sql or .json file changes.
+FROM golang:1.26-alpine
+RUN go install github.com/air-verse/air@v1.68.0
+WORKDIR /src
+ENV CGO_ENABLED=0
+EXPOSE 8000
+CMD ["air", "-c", ".air.toml"]
