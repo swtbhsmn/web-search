@@ -9,6 +9,13 @@ services:
       - api
     ports:
       - "${PORT:-8000}:8080"
+    # "default" reaches the api container; the shared network lets Nginx Proxy
+    # Manager reach this one as web-searcher-web-1:8080. Listing any network
+    # drops the implicit default, so both are named. Only "web" joins the
+    # shared network: other stacks there use names like "postgres".
+    networks:
+      - default
+      - nginxpm_shared_network
 
   # Go API. Reachable only through nginx.
   api:
@@ -78,3 +85,7 @@ services:
 
 volumes:
   pgdata:
+
+networks:
+  nginxpm_shared_network:
+    external: true
