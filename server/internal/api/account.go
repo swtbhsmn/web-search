@@ -19,6 +19,9 @@ const (
 	sessionCookie  = "os_session"
 	sessionTTL     = 30 * 24 * time.Hour
 	maxKeysPerUser = 20
+	maxNameLength  = 100
+	nameTooLong    = "Name must be at most 100 characters."
+	requestsPage   = 50 // calls per page of GET /api/requests
 )
 
 // accountRoutes registers the web UI's JSON API under /api/. Without a
@@ -32,10 +35,13 @@ func (s *Server) accountRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/auth/signin", s.handleSignin)
 	mux.HandleFunc("POST /api/auth/signout", s.handleSignout)
 	mux.HandleFunc("GET /api/auth/me", s.requireUser(s.handleMe))
+	mux.HandleFunc("PATCH /api/auth/me", s.requireUser(s.handleUpdateMe))
+	mux.HandleFunc("POST /api/auth/password", s.requireUser(s.handleChangePassword))
 	mux.HandleFunc("GET /api/keys", s.requireUser(s.handleListKeys))
 	mux.HandleFunc("POST /api/keys", s.requireUser(s.handleCreateKey))
 	mux.HandleFunc("DELETE /api/keys/{id}", s.requireUser(s.handleRevokeKey))
 	mux.HandleFunc("GET /api/usage", s.requireUser(s.handleUsage))
+	mux.HandleFunc("GET /api/requests", s.requireUser(s.handleRequests))
 }
 
 // ---- sessions ----
@@ -139,6 +145,8 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+var passwordLength = fmt.Sprintf("Password must be %d-%d characters.", auth.MinPasswordLength, auth.MaxPasswordLength)
+
 type credentials struct {
 	Name     string `json:"name"`
 	Email    string `json:"email"`
@@ -170,14 +178,13 @@ func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		writeError(w, http.StatusBadRequest, "Enter a valid email address.")
 		return
-	case utf8.RuneCountInString(name) > 100:
-		writeError(w, http.StatusBadRequest, "Name must be at most 100 characters.")
+	case utf8.RuneCountInString(name) > maxNameLength:
+		writeError(w, http.StatusBadRequest, nameTooLong)
 		return
 	}
 	hash, err := auth.HashPassword(c.Password)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("Password must be %d-%d characters.",
-			auth.MinPasswordLength, auth.MaxPasswordLength))
+		writeError(w, http.StatusBadRequest, passwordLength)
 		return
 	}
 	u, err := s.db.CreateUser(r.Context(), email, name, hash)
@@ -245,6 +252,67 @@ func (s *Server) handleSignout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, _ *http.Request, u store.User) {
 	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+}
+
+func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request, u store.User) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	u.Name = strings.TrimSpace(req.Name)
+	if utf8.RuneCountInString(u.Name) > maxNameLength {
+		writeError(w, http.StatusBadRequest, nameTooLong)
+		return
+	}
+	if err := s.db.UpdateUserName(r.Context(), u.ID, u.Name); err != nil {
+		s.log.Error("update name failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "Could not save your name.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+}
+
+// handleChangePassword needs the current password, so an unattended browser is
+// not enough to take over an account. Other browsers are signed out.
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, u store.User) {
+	if !s.authAttemptAllowed(w, r) {
+		return
+	}
+	var req struct {
+		Current string `json:"current_password"`
+		New     string `json:"new_password"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	_, hash, err := s.db.UserByEmail(r.Context(), u.Email)
+	if err != nil {
+		s.log.Error("password lookup failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "Could not change the password.")
+		return
+	}
+	if !auth.CheckPassword(hash, req.Current) {
+		writeError(w, http.StatusForbidden, "The current password is wrong.")
+		return
+	}
+	newHash, err := auth.HashPassword(req.New)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, passwordLength)
+		return
+	}
+	c, err := r.Cookie(sessionCookie)
+	if err == nil {
+		err = s.db.UpdatePassword(r.Context(), u.ID, newHash, auth.HashToken(c.Value))
+	}
+	if err != nil {
+		s.log.Error("change password failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "Could not change the password.")
+		return
+	}
+	s.log.Info("password changed", "user_id", u.ID)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // ---- API keys ----
@@ -331,4 +399,30 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request, u store.Use
 		return
 	}
 	writeJSON(w, http.StatusOK, usage)
+}
+
+// handleRequests lists the user's calls, newest first, a page at a time.
+// next is the before value of the following page, or null on the last one.
+func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request, u store.User) {
+	var before int64
+	if v := r.URL.Query().Get("before"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, "before must be a positive request id.")
+			return
+		}
+		before = n
+	}
+	events, err := s.db.ListEvents(r.Context(), u.ID, before, requestsPage+1) // one extra: is there more?
+	if err != nil {
+		s.log.Error("list requests failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "Could not load requests.")
+		return
+	}
+	var next *int64
+	if len(events) > requestsPage {
+		events = events[:requestsPage]
+		next = &events[requestsPage-1].ID
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": events, "next": next})
 }

@@ -13,7 +13,7 @@ import { mono } from "../theme";
 const nav: { group: string; items: [id: string, label: string][] }[] = [
   { group: "Getting started", items: [["overview", "Overview"], ["quickstart", "Quickstart"], ["authentication", "Authentication"]] },
   { group: "API reference", items: [["search", "Search"], ["extract", "Extract"], ["health", "Health"], ["errors", "Errors"], ["rate-limits", "Rate limits"]] },
-  { group: "Guides", items: [["search-depth", "Basic vs advanced search"], ["agents", "Using with AI agents"], ["self-hosting", "Self-hosting"], ["openapi", "OpenAPI spec"]] },
+  { group: "Guides", items: [["search-depth", "Basic vs advanced search"], ["agents", "Using with AI agents"], ["openapi", "OpenAPI spec"]] },
 ];
 const ids = nav.flatMap((g) => g.items.map(([id]) => id));
 
@@ -72,18 +72,6 @@ const errors: [status: string, when: ReactNode][] = [
   ["502", "The search backend failed. Usually temporary: retry after a short wait."],
   ["503", <><C>/health</C> only: the search backend or the database is down.</>],
   ["504", "The request ran out of time (90 seconds by default). Try fewer results, or basic search."],
-];
-
-const settings: [name: string, def: string, body: string][] = [
-  ["PORT", "8000", "Port the site and the API are published on."],
-  ["POSTGRES_PASSWORD", "generated", "Password of the bundled database. make setup generates one."],
-  ["ALLOW_SIGNUP", "false", "Let anyone create an account. When false, only the first account can be created."],
-  ["COOKIE_SECURE", "false", "Set to true when the site is served over HTTPS."],
-  ["RATE_LIMIT", "60", "Requests per minute for each API key. 0 turns the limit off."],
-  ["REQUEST_TIMEOUT", "90s", "Time budget of one /search or /extract request."],
-  ["ALLOW_PRIVATE_URLS", "false", "Allow fetching pages on private networks. Leave off unless you need it."],
-  ["CACHE_TTL", "15m", "How long fetched pages are cached."],
-  ["LLM_BASE_URL, LLM_MODEL, LLM_API_KEY", "unset", "An OpenAI-compatible endpoint (OpenAI, Ollama, vLLM...). Needed for include_answer."],
 ];
 
 // ---- page ----
@@ -227,13 +215,13 @@ const { results, failed_results } = await resp.json();` },
             <Box sx={{ mt: 2 }} />
             <CodeBlock snippets={[{ label: "Response", code: `{
   "query": "who maintains the Go programming language?",
-  "answer": "Go is developed by a team at Google together with open source contributors [1][2].",
+  "answer": "Go is developed by a team at Google together with outside contributors [1][2].",
   "images": [],
   "results": [
     {
       "title": "The Go Programming Language",
       "url": "https://go.dev/",
-      "content": "Go is an open source programming language supported by Google...",
+      "content": "Go is a programming language supported by Google...",
       "score": 0.9412
     },
     {
@@ -365,25 +353,6 @@ def web_search(query, topic="general", time_range=None):
         for i, r in enumerate(resp.json()["results"], 1)
     )` }]} />
             <P>Tell the model to cite sources by number. You can then link each [n] back to its URL.</P>
-          </Section>
-
-          <Section id="self-hosting" title="Self-hosting">
-            <P>
-              The whole service runs with Docker Compose: the API, the web app, Postgres, and SearXNG as the search
-              backend. You need Docker and <C>make</C>.
-            </P>
-            <CodeBlock snippets={[{ label: "Shell", code: `# in the project folder
-make up        # creates .env with generated secrets, builds and starts everything
-make health    # {"database":true,"llm":false,"ok":true,"searxng":true}` }]} />
-            <P>
-              Open <C>http://localhost:8000</C> and create the first account. After that, sign-up is closed unless <C>ALLOW_SIGNUP=true</C>. These settings in <C>.env</C> are the ones you're
-              most likely to change:
-            </P>
-            <SimpleTable head={["Setting", "Default", "What it does"]} rows={settings.map(([n, d, b]) => [<C>{n}</C>, d, b])} />
-            <P>
-              The full list is in the project README. In production, put a TLS proxy in front of
-              the site and set <C>COOKIE_SECURE=true</C>.
-            </P>
           </Section>
 
           <Section id="openapi" title="OpenAPI spec">

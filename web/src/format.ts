@@ -18,6 +18,14 @@ export function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
+/** "651 ms", "2.03 s" */
+export const formatDuration = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`);
+
+/** "Nov 22" for a UTC day such as "2026-11-22". */
+export function formatDay(day: string): string {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString("en", { month: "short", day: "2-digit", timeZone: "UTC" });
+}
+
 export const formatNumber = (n: number) => n.toLocaleString();
 
 export function initials(name: string, email: string): string {

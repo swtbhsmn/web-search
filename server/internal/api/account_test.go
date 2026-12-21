@@ -25,6 +25,13 @@ import (
 // variable, database tests are skipped.
 func openTestDB(t *testing.T) *store.Store {
 	t.Helper()
+	db, _ := openTestDBURL(t)
+	return db
+}
+
+// openTestDBURL also returns the connection string, for tests that run SQL.
+func openTestDBURL(t *testing.T) (*store.Store, string) {
+	t.Helper()
 	base := os.Getenv("TEST_DATABASE_URL")
 	if base == "" {
 		t.Skip("set TEST_DATABASE_URL to run database tests")
@@ -47,12 +54,13 @@ func openTestDB(t *testing.T) *store.Store {
 	if strings.Contains(base, "?") {
 		sep = "&"
 	}
-	db, err := store.Open(ctx, base+sep+"search_path="+schema)
+	dbURL := base + sep + "search_path=" + schema
+	db, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	return db
+	return db, dbURL
 }
 
 // browser is an HTTP client with a cookie jar, like a signed-in tab.
@@ -229,6 +237,115 @@ func TestAccountFlow(t *testing.T) {
 	}
 	if code := b.do("GET", "/api/auth/me", "", nil, nil); code != 200 {
 		t.Errorf("me after signin: %d", code)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	base := newAccountServer(t, func(*config.Config) {})
+	b, other := newBrowser(t, base), newBrowser(t, base)
+	b.do("POST", "/api/auth/signup", `{"name":"Ada","email":"ada@example.com","password":"correct horse"}`, nil, nil)
+	if code := other.do("POST", "/api/auth/signin", `{"email":"ada@example.com","password":"correct horse"}`, nil, nil); code != 200 {
+		t.Fatalf("second browser: %d", code)
+	}
+
+	var me struct{ User store.User }
+	if code := b.do("PATCH", "/api/auth/me", `{"name":" Ada L "}`, nil, &me); code != 200 || me.User.Name != "Ada L" {
+		t.Errorf("rename: %d %+v", code, me.User)
+	}
+	if b.do("GET", "/api/auth/me", "", nil, &me); me.User.Name != "Ada L" {
+		t.Errorf("name not saved: %+v", me.User)
+	}
+	if code := b.do("PATCH", "/api/auth/me", `{"name":"x"}`, map[string]string{"Origin": "https://evil.example"}, nil); code != 401 {
+		t.Errorf("cross-site rename: %d", code)
+	}
+
+	if code := b.do("POST", "/api/auth/password", `{"current_password":"wrong","new_password":"battery staple"}`, nil, nil); code != 403 {
+		t.Errorf("wrong current password: %d", code)
+	}
+	if code := b.do("POST", "/api/auth/password", `{"current_password":"correct horse","new_password":"short"}`, nil, nil); code != 400 {
+		t.Errorf("short new password: %d", code)
+	}
+	if code := b.do("POST", "/api/auth/password", `{"current_password":"correct horse","new_password":"battery staple"}`, nil, nil); code != 204 {
+		t.Fatalf("change password: %d", code)
+	}
+	if code := b.do("GET", "/api/auth/me", "", nil, nil); code != 200 {
+		t.Errorf("this browser should stay signed in: %d", code)
+	}
+	if code := other.do("GET", "/api/auth/me", "", nil, nil); code != 401 {
+		t.Errorf("other browsers should be signed out: %d", code)
+	}
+	if code := other.do("POST", "/api/auth/signin", `{"email":"ada@example.com","password":"battery staple"}`, nil, nil); code != 200 {
+		t.Errorf("sign in with the new password: %d", code)
+	}
+}
+
+func TestUsagePeriodsAndRequests(t *testing.T) {
+	db, dbURL := openTestDBURL(t)
+	h, _ := newTestAPIFull(t, db, func(*config.Config) {})
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	b := newBrowser(t, ts.URL)
+	var me struct{ User store.User }
+	b.do("POST", "/api/auth/signup", `{"email":"ada@example.com","password":"correct horse"}`, nil, &me)
+
+	ctx := context.Background()
+	// 60 calls now, 3 calls (one failed) in the previous 7 days, 1 before that.
+	for range 60 {
+		if err := db.LogUsage(ctx, me.User.ID, nil, "search", 200, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	insert := func(daysAgo, status int) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, `INSERT INTO usage_events (user_id, endpoint, status, duration_ms, created_at)
+			VALUES ($1, 'extract', $2, 300, $3)`, me.User.ID, status, time.Now().AddDate(0, 0, -daysAgo).Add(-time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(7, 200)
+	insert(8, 502)
+	insert(10, 200)
+	insert(20, 200)
+
+	var u store.Usage
+	if code := b.do("GET", "/api/usage?days=7", "", nil, &u); code != 200 {
+		t.Fatalf("usage: %d", code)
+	}
+	if want := (store.UsageTotals{Total: 60, Search: 60, AvgLatencyMS: 100}); u.UsageTotals != want {
+		t.Errorf("this period = %+v, want %+v", u.UsageTotals, want)
+	}
+	if want := (store.UsageTotals{Total: 3, Extract: 3, Errors: 1, AvgLatencyMS: 300}); u.Previous != want {
+		t.Errorf("previous period = %+v, want %+v", u.Previous, want)
+	}
+	sum := 0
+	for _, d := range u.Daily {
+		sum += d.Search + d.Extract
+	}
+	if len(u.Daily) != 7 || sum != u.Total {
+		t.Errorf("chart has %d days adding up to %d, total is %d", len(u.Daily), sum, u.Total)
+	}
+
+	var page struct {
+		Requests []store.Event
+		Next     *int64
+	}
+	b.do("GET", "/api/requests", "", nil, &page)
+	if len(page.Requests) != 50 || page.Next == nil {
+		t.Fatalf("first page: %d requests, next %v", len(page.Requests), page.Next)
+	}
+	path := fmt.Sprintf("/api/requests?before=%d", *page.Next)
+	page.Requests, page.Next = nil, nil
+	b.do("GET", path, "", nil, &page)
+	if len(page.Requests) != 14 || page.Next != nil {
+		t.Errorf("second page: %d requests, next %v", len(page.Requests), page.Next)
+	}
+	if code := b.do("GET", "/api/requests?before=x", "", nil, nil); code != 400 {
+		t.Errorf("bad before: %d", code)
 	}
 }
 

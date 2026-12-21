@@ -2,6 +2,8 @@ import { createTheme } from "@mui/material/styles";
 
 // Blue-to-violet accent on a calm, light base. The landing hero is deep navy.
 export const gradient = "linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%)";
+/** Fill of the main action buttons in the dashboard. */
+export const actionGradient = "linear-gradient(100deg, #1668f5 0%, #4a3aff 100%)";
 export const heroBackground =
   "radial-gradient(900px 520px at 85% 10%, rgba(37,99,235,.35), transparent 65%)," +
   "radial-gradient(800px 500px at 0% 0%, rgba(79,70,229,.30), transparent 60%), #050b24";
@@ -31,7 +33,7 @@ export const theme = createTheme({
     MuiPaper: { styleOverrides: { root: { backgroundImage: "none" } } },
     MuiCard: {
       defaultProps: { variant: "outlined" },
-      styleOverrides: { root: { borderColor: "#e2e8f0" } },
+      styleOverrides: { root: { borderColor: "#e2e8f0", borderRadius: 12, boxShadow: "0 1px 3px rgba(15,23,42,.05)" } },
     },
     MuiTableCell: { styleOverrides: { head: { fontWeight: 600, color: "#475569" } } },
     MuiChip: { styleOverrides: { root: { fontWeight: 500 } } },

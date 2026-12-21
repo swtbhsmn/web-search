@@ -34,7 +34,7 @@ export function CodeBlock({ snippets, maxHeight = 420, chrome = false, title, ba
   const bar = { display: "flex", alignItems: "center", borderBottom: "1px solid rgba(255,255,255,.08)", pl: 1, pr: 0.5, minHeight: 40 };
 
   return (
-    <Box sx={{ bgcolor: "#0b1122", borderRadius: 2, border: "1px solid rgba(255,255,255,.1)", overflow: "hidden" }}>
+    <Box sx={{ bgcolor: "#0b1122", borderRadius: "12px", border: "1px solid rgba(255,255,255,.1)", overflow: "hidden" }}>
       {chrome ? (
         <>
           <Box sx={{ ...bar, pl: 2, gap: 1.5, borderBottom: snippets.length > 1 ? 0 : bar.borderBottom }}>

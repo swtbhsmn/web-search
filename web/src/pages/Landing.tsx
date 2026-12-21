@@ -28,7 +28,7 @@ const sampleResponse = `{
 const stats: { icon: ReactNode; color: string; big: string; small: string }[] = [
   { icon: <Zap />, color: "#2563eb", big: "1 call", small: "Search, read & rank" },
   { icon: <ShieldCheck />, color: "#16a34a", big: "20 URLs", small: "Per extract request" },
-  { icon: <ChartNoAxesColumn />, color: "#2563eb", big: "Open source", small: "No per-query fees" },
+  { icon: <ChartNoAxesColumn />, color: "#2563eb", big: "Usage tracking", small: "See every request you make" },
   { icon: <Lock />, color: "#0f172a", big: "Secure by default", small: "Keys, rate limits, SSRF guard" },
 ];
 
@@ -259,8 +259,6 @@ export default function Landing() {
             <Typography color="text.secondary" sx={{ flex: 1, fontSize: 14 }}>{brand.tagline}</Typography>
             <Stack direction="row" spacing={3}>
               <FooterLink href={brand.docsUrl}>API docs</FooterLink>
-              <FooterLink href={brand.specUrl}>OpenAPI spec</FooterLink>
-              <FooterLink href="/health">Status</FooterLink>
             </Stack>
           </Stack>
         </Container>

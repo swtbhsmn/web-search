@@ -7,15 +7,19 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+export async function api<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method,
+    signal,
     credentials: "same-origin",
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 204) return undefined as T;
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json().catch((e) => {
+    if (signal?.aborted) throw e;
+    return {};
+  });
   if (!res.ok) {
     const detail = typeof data?.detail === "string" ? data.detail : res.statusText;
     throw new ApiError(res.status, detail || `Request failed (${res.status})`);
@@ -49,21 +53,37 @@ export interface ApiKey {
   last_used_at: string | null;
 }
 
-export interface Usage {
-  days: number;
+export interface UsageTotals {
   total: number;
   search: number;
   extract: number;
   errors: number;
   avg_latency_ms: number;
+}
+
+/** Calls over the last `days` UTC days, today included. */
+export interface Usage extends UsageTotals {
+  days: number;
+  /** The same length of time, `days` days earlier. */
+  previous: UsageTotals;
   daily: { day: string; search: number; extract: number }[];
-  recent: {
-    endpoint: string;
-    status: number;
-    duration_ms: number;
-    key_name: string | null;
-    created_at: string;
-  }[];
+  recent: RequestEvent[];
+}
+
+export interface RequestEvent {
+  id: number;
+  endpoint: string;
+  status: number;
+  duration_ms: number;
+  /** null for calls made in the playground. */
+  key_name: string | null;
+  created_at: string;
+}
+
+export interface RequestsPage {
+  requests: RequestEvent[];
+  /** Pass as `before` to get the next page; null on the last one. */
+  next: number | null;
 }
 
 export interface SearchResult {

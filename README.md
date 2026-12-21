@@ -11,7 +11,7 @@ their main content with readability, converted to markdown, chunked and ranked w
 - `GET /health`: `{ok, searxng, llm}`
 - `GET /openapi.json`: the OpenAPI 3 spec (`GET /swagger` serves an optional explorer for it)
 - **Documentation** at `/docs`: a quickstart, the full API reference, error codes, rate limits and
-  guides for agents and self-hosting
+  a guide for AI agents
 - **Web UI** at `/`: a landing page, sign-up and sign-in, and a dashboard where users create API
   keys, see their usage and try queries in a playground (React, MUI, lucide-react)
 

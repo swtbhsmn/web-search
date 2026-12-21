@@ -117,6 +117,30 @@ func (s *Store) UserByEmail(ctx context.Context, email string) (User, string, er
 	return u, hash, nil
 }
 
+// UpdateUserName changes an account's display name.
+func (s *Store) UpdateUserName(ctx context.Context, userID int64, name string) error {
+	if _, err := s.pool.Exec(ctx, `UPDATE users SET name = $2 WHERE id = $1`, userID, name); err != nil {
+		return fmt.Errorf("store: update name: %w", err)
+	}
+	return nil
+}
+
+// UpdatePassword stores a new password hash and ends every session of the
+// user except the one identified by keepSession.
+func (s *Store) UpdatePassword(ctx context.Context, userID int64, passwordHash string, keepSession []byte) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, userID, passwordHash); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`, userID, keepSession)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("store: update password: %w", err)
+	}
+	return nil
+}
+
 // ---- sessions ----
 
 // CreateSession stores a session and removes the user's expired ones.
@@ -260,8 +284,9 @@ type DailyUsage struct {
 	Extract int    `json:"extract"`
 }
 
-// Event is one recent call.
+// Event is one call.
 type Event struct {
+	ID         int64     `json:"id"`
 	Endpoint   string    `json:"endpoint"`
 	Status     int       `json:"status"`
 	DurationMS int       `json:"duration_ms"`
@@ -269,46 +294,53 @@ type Event struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-// Usage summarises a user's calls over the last days days.
-type Usage struct {
-	Days         int          `json:"days"`
-	Total        int          `json:"total"`
-	Search       int          `json:"search"`
-	Extract      int          `json:"extract"`
-	Errors       int          `json:"errors"`
-	AvgLatencyMS int          `json:"avg_latency_ms"`
-	Daily        []DailyUsage `json:"daily"`
-	Recent       []Event      `json:"recent"`
+// UsageTotals adds up the calls of one period.
+type UsageTotals struct {
+	Total        int `json:"total"`
+	Search       int `json:"search"`
+	Extract      int `json:"extract"`
+	Errors       int `json:"errors"`
+	AvgLatencyMS int `json:"avg_latency_ms"`
 }
 
-// UsageSummary returns totals, a per-day series (zero-filled) and the 20
-// most recent calls.
+// Usage summarises a user's calls over the last Days UTC days, today included.
+type Usage struct {
+	Days int `json:"days"`
+	UsageTotals
+	Previous UsageTotals  `json:"previous"` // the same length of time, Days days earlier
+	Daily    []DailyUsage `json:"daily"`
+	Recent   []Event      `json:"recent"`
+}
+
+// recentEvents is how many calls Usage.Recent holds at most.
+const recentEvents = 5
+
+// UsageSummary returns totals for this period and the one before it, a per-day
+// series (zero-filled) and the most recent calls.
 func (s *Store) UsageSummary(ctx context.Context, userID int64, days int) (Usage, error) {
-	u := Usage{Days: days, Daily: []DailyUsage{}, Recent: []Event{}}
-	err := s.pool.QueryRow(ctx,
-		`SELECT count(*),
-		        count(*) FILTER (WHERE endpoint = 'search'),
-		        count(*) FILTER (WHERE endpoint = 'extract'),
-		        count(*) FILTER (WHERE status >= 400),
-		        coalesce(round(avg(duration_ms)), 0)::int
-		   FROM usage_events
-		  WHERE user_id = $1 AND created_at >= now() - make_interval(days => $2)`,
-		userID, days).Scan(&u.Total, &u.Search, &u.Extract, &u.Errors, &u.AvgLatencyMS)
-	if err != nil {
-		return u, fmt.Errorf("store: usage totals: %w", err)
+	u := Usage{Days: days, Daily: []DailyUsage{}}
+	now := time.Now().UTC()
+	start := now.Truncate(24*time.Hour).AddDate(0, 0, 1-days)
+	var err error
+	// The open end allows for a database clock slightly ahead of ours.
+	if u.UsageTotals, err = s.usageTotals(ctx, userID, start, now.AddDate(0, 0, 1)); err != nil {
+		return u, err
+	}
+	// Today is not over yet, so the earlier period stops at the same time of day.
+	if u.Previous, err = s.usageTotals(ctx, userID, start.AddDate(0, 0, -days), now.AddDate(0, 0, -days)); err != nil {
+		return u, err
 	}
 
 	rows, err := s.pool.Query(ctx,
 		`SELECT to_char(d, 'YYYY-MM-DD'),
 		        count(e.id) FILTER (WHERE e.endpoint = 'search'),
 		        count(e.id) FILTER (WHERE e.endpoint = 'extract')
-		   FROM generate_series(date_trunc('day', now() AT TIME ZONE 'UTC') - make_interval(days => $2 - 1),
-		                        date_trunc('day', now() AT TIME ZONE 'UTC'), interval '1 day') AS d
+		   FROM generate_series($2::timestamp, $2::timestamp + make_interval(days => $3 - 1), interval '1 day') AS d
 		   LEFT JOIN usage_events e
 		          ON e.user_id = $1
-		         AND e.created_at AT TIME ZONE 'UTC' >= d
-		         AND e.created_at AT TIME ZONE 'UTC' < d + interval '1 day'
-		  GROUP BY d ORDER BY d`, userID, days)
+		         AND e.created_at >= d AT TIME ZONE 'UTC'
+		         AND e.created_at < (d + interval '1 day') AT TIME ZONE 'UTC'
+		  GROUP BY d ORDER BY d`, userID, start, days)
 	if err != nil {
 		return u, fmt.Errorf("store: usage per day: %w", err)
 	}
@@ -321,20 +353,46 @@ func (s *Store) UsageSummary(ctx context.Context, userID int64, days int) (Usage
 		return u, fmt.Errorf("store: usage per day: %w", err)
 	}
 
-	rows, err = s.pool.Query(ctx,
-		`SELECT e.endpoint, e.status, e.duration_ms, k.name, e.created_at
-		   FROM usage_events e LEFT JOIN api_keys k ON k.id = e.api_key_id
-		  WHERE e.user_id = $1 ORDER BY e.created_at DESC, e.id DESC LIMIT 20`, userID)
+	u.Recent, err = s.ListEvents(ctx, userID, 0, recentEvents)
+	return u, err
+}
+
+// usageTotals adds up the calls made in [from, to).
+func (s *Store) usageTotals(ctx context.Context, userID int64, from, to time.Time) (UsageTotals, error) {
+	var t UsageTotals
+	err := s.pool.QueryRow(ctx,
+		`SELECT count(*),
+		        count(*) FILTER (WHERE endpoint = 'search'),
+		        count(*) FILTER (WHERE endpoint = 'extract'),
+		        count(*) FILTER (WHERE status >= 400),
+		        coalesce(round(avg(duration_ms)), 0)::int
+		   FROM usage_events
+		  WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
+		userID, from, to).Scan(&t.Total, &t.Search, &t.Extract, &t.Errors, &t.AvgLatencyMS)
 	if err != nil {
-		return u, fmt.Errorf("store: recent usage: %w", err)
+		return t, fmt.Errorf("store: usage totals: %w", err)
 	}
-	u.Recent, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Event, error) {
+	return t, nil
+}
+
+// ListEvents returns up to limit calls, newest first. Pass the last ID of a
+// page as before to get the next one; 0 starts at the newest call.
+func (s *Store) ListEvents(ctx context.Context, userID, before int64, limit int) ([]Event, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT e.id, e.endpoint, e.status, e.duration_ms, k.name, e.created_at
+		   FROM usage_events e LEFT JOIN api_keys k ON k.id = e.api_key_id
+		  WHERE e.user_id = $1 AND ($2::bigint = 0 OR e.id < $2)
+		  ORDER BY e.id DESC LIMIT $3`, userID, before, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list events: %w", err)
+	}
+	events, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Event, error) {
 		var e Event
-		err := r.Scan(&e.Endpoint, &e.Status, &e.DurationMS, &e.KeyName, &e.CreatedAt)
+		err := r.Scan(&e.ID, &e.Endpoint, &e.Status, &e.DurationMS, &e.KeyName, &e.CreatedAt)
 		return e, err
 	})
 	if err != nil {
-		return u, fmt.Errorf("store: recent usage: %w", err)
+		return nil, fmt.Errorf("store: list events: %w", err)
 	}
-	return u, nil
+	return events, nil
 }

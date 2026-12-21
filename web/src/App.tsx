@@ -12,6 +12,8 @@ const AuthPage = lazy(() => import("./pages/AuthPage"));
 const DashboardLayout = lazy(() => import("./dashboard/DashboardLayout"));
 const Overview = lazy(() => import("./dashboard/Overview"));
 const ApiKeys = lazy(() => import("./dashboard/ApiKeys"));
+const Requests = lazy(() => import("./dashboard/Requests"));
+const Settings = lazy(() => import("./dashboard/Settings"));
 const Playground = lazy(() => import("./dashboard/Playground"));
 const Docs = lazy(() => import("./pages/Docs"));
 
@@ -34,6 +36,8 @@ export default function App() {
             <Route path="/dashboard" element={<RequireAuth><DashboardLayout /></RequireAuth>}>
               <Route index element={<Suspense fallback={loading}><Overview /></Suspense>} />
               <Route path="keys" element={<Suspense fallback={loading}><ApiKeys /></Suspense>} />
+              <Route path="requests" element={<Suspense fallback={loading}><Requests /></Suspense>} />
+              <Route path="settings" element={<Suspense fallback={loading}><Settings /></Suspense>} />
               <Route path="playground" element={<Suspense fallback={loading}><Playground /></Suspense>} />
             </Route>
             <Route path="*" element={<NotFound />} />

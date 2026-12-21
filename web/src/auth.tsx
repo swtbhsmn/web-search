@@ -8,6 +8,7 @@ interface AuthState {
   signIn(email: string, password: string): Promise<void>;
   signUp(name: string, email: string, password: string): Promise<void>;
   signOut(): Promise<void>;
+  updateName(name: string): Promise<void>;
   refreshConfig(): Promise<void>;
 }
 
@@ -44,6 +45,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const r = await api<{ user: User }>("/api/auth/signup", "POST", { name, email, password });
       setUser(r.user);
       refreshConfig();
+    },
+    async updateName(name) {
+      const r = await api<{ user: User }>("/api/auth/me", "PATCH", { name });
+      setUser(r.user);
     },
     async signOut() {
       await api("/api/auth/signout", "POST").catch(() => undefined);

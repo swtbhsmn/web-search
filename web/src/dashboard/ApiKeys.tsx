@@ -33,8 +33,8 @@ export default function ApiKeys() {
     <Stack spacing={3}>
       <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ alignItems: { sm: "center" } }}>
         <Box sx={{ flex: 1 }}>
-          <Typography variant="h4">API keys</Typography>
-          <Typography color="text.secondary">
+          <Typography variant="h4">API Keys</Typography>
+          <Typography color="textSecondary">
             Send a key as <code>Authorization: Bearer &lt;key&gt;</code>. Keep keys secret: anyone with a key can use your quota.
           </Typography>
         </Box>
@@ -52,7 +52,7 @@ export default function ApiKeys() {
               <KeyRound size={24} />
             </Box>
             <Typography variant="h6">No API keys yet</Typography>
-            <Typography color="text.secondary">Create a key to call the API from your agent or app.</Typography>
+            <Typography color="textSecondary">Create a key to call the API from your agent or app.</Typography>
             <Button variant="outlined" startIcon={<Plus size={18} />} onClick={() => setCreating(true)}>Create your first key</Button>
           </Stack>
         ) : (
@@ -91,7 +91,7 @@ export default function ApiKeys() {
       <Dialog open={!!revoking} onClose={() => setRevoking(null)} maxWidth="xs" fullWidth>
         <DialogTitle>Revoke “{revoking?.name}”?</DialogTitle>
         <DialogContent>
-          <Typography color="text.secondary">
+          <Typography color="textSecondary">
             Requests using this key will fail immediately. This cannot be undone.
           </Typography>
         </DialogContent>
@@ -153,7 +153,7 @@ function CreateKeyDialog({ open, onClose, onCreated }: { open: boolean; onClose:
         <Box component="form" onSubmit={create}>
           <DialogTitle>Create API key</DialogTitle>
           <DialogContent>
-            <Typography color="text.secondary" sx={{ mb: 2 }}>Give the key a name so you can recognise it later, such as the app or agent that uses it.</Typography>
+            <Typography color="textSecondary" sx={{ mb: 2 }}>Give the key a name so you can recognise it later, such as the app or agent that uses it.</Typography>
             {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
             <TextField label="Key name" placeholder="e.g. research-agent" value={name} onChange={(e) => setName(e.target.value)}
               fullWidth autoFocus slotProps={{ htmlInput: { maxLength: 64 } }} />
