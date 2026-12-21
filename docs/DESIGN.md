@@ -47,7 +47,7 @@ flowchart LR
 
     client -->|"JSON + Bearer key"| nginx
     browser -->|"HTML/JS + session cookie"| nginx
-    nginx -->|"/search /extract /api/* /swagger"| mw
+    nginx -->|"/search /extract /mcp /api/* /swagger"| mw
     mw --> auth --> h
     mw --> acct
     auth --> pg
@@ -214,6 +214,23 @@ sequenceDiagram
 Results keep the order of the input URLs. Each failure is reported in `failed_results` with its
 reason (`HTTP 404`, `unsupported content type`, a timeout and so on). The request itself still
 returns 200.
+
+### MCP: `POST /mcp`
+
+`internal/api/mcp.go` offers search and extract to AI apps over the Model Context Protocol
+(streamable HTTP, official Go SDK), as the tools `web_search` and `read_pages`.
+
+- **No sessions.** Every request carries its API key and gets a plain JSON reply, so the API stays
+  stateless. `GET /mcp` answers 405.
+- **Same rules as REST.** The tools call the same validation, search pipeline and SSRF-guarded page
+  extractor. The rate limit counts tool calls, not protocol messages. Usage is recorded as `search`
+  or `extract`.
+- **Output for models.** Results are Markdown text, not JSON. `read_pages` returns 50,000 characters in
+  total by default, and says when a page was cut.
+- **Short by default.** The server's instructions ask the model to search once per question with
+  `max_results` 2, to call `read_pages` only when the user asks, to answer in under 100 words and not to
+  search for the date or time. `web_search` uses 2 results when the model sets none.
+- **API keys only.** `/.well-known/` answers 404, which tells MCP apps there is no OAuth here.
 
 ### 3.4 Sign-up, sign-in and API keys (web UI)
 

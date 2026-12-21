@@ -135,6 +135,19 @@ for failed in pages["failed_results"]:
 `raw_content` (full page as markdown) is added when `include_raw_content` is true and the page could
 be fetched. `published_date` is added when SearXNG reports one.
 
+### MCP (Claude Code, Cursor, VS Code, n8n, ...)
+
+`/mcp` is an MCP server over streamable HTTP with two tools: `web_search` and `read_pages`. It takes
+the same API keys as the REST API, and each tool call counts towards the rate limit and usage.
+
+```bash
+claude mcp add --transport http quickeefly http://localhost:8000/mcp \
+  --header "Authorization: Bearer $OPENSEARCH_API_KEY"
+```
+
+Setup for other apps is on the docs page (`/docs#mcp`). Apps that only support OAuth sign-in cannot
+connect. Apps on other machines need the site on a public HTTPS address.
+
 ## How search works
 
 For the full high-level design, with architecture and workflow diagrams, see [docs/DESIGN.md](docs/DESIGN.md).

@@ -70,13 +70,17 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /search", s.handleSearch)
 	mux.HandleFunc("POST /extract", s.handleExtract)
+	mux.Handle("/mcp", s.mcpHandler())
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /openapi.json", handleSpec)
 	mux.HandleFunc("GET /swagger", handleSwagger) // optional explorer; the written docs live in the web UI at /docs
 	s.accountRoutes(mux)
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+	notFound := func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
-	})
+	}
+	mux.HandleFunc("/api/", notFound)
+	// MCP apps look here for OAuth settings; without this the web UI's page would answer.
+	mux.HandleFunc("/.well-known/", notFound)
 	if s.cfg.WebDir != "" {
 		mux.Handle("/", spaHandler(s.cfg.WebDir)) // all methods, so "/api/" stays more specific
 	} else {
@@ -278,6 +282,9 @@ func intRange(v *int, name string, def, lo, hi int) (int, error) {
 
 // ---- handlers ----
 
+// maxURLs is the most pages one extract request may name.
+const maxURLs = 20
+
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	var req SearchRequest
@@ -333,8 +340,8 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 	case len(req.URLs) == 0:
 		writeError(w, http.StatusBadRequest, "urls is required")
 		return
-	case len(req.URLs) > 20:
-		writeError(w, http.StatusBadRequest, "at most 20 urls are allowed")
+	case len(req.URLs) > maxURLs:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("at most %d urls are allowed", maxURLs))
 		return
 	}
 	if req.Format == "" {
@@ -347,28 +354,34 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
 	defer cancel()
-	contents := make([]string, len(req.URLs))
-	errs := make([]error, len(req.URLs))
+	resp := s.extractPages(ctx, req.URLs, req.Format)
+	resp.ResponseTime = secondsSince(start)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// extractPages reads every URL concurrently. Failures are reported per URL.
+func (s *Server) extractPages(ctx context.Context, urls []string, format string) ExtractResponse {
+	contents := make([]string, len(urls))
+	errs := make([]error, len(urls))
 	var g errgroup.Group
 	g.SetLimit(s.cfg.FetchConcurrency)
-	for i, u := range req.URLs {
+	for i, u := range urls {
 		g.Go(func() error {
-			contents[i], errs[i] = s.pages.Fetch(ctx, strings.TrimSpace(u), req.Format)
-			return nil // failures are reported per URL
+			contents[i], errs[i] = s.pages.Fetch(ctx, strings.TrimSpace(u), format)
+			return nil
 		})
 	}
 	_ = g.Wait()
 
 	resp := ExtractResponse{Results: []ExtractResult{}, FailedResults: []FailedResult{}}
-	for i, u := range req.URLs {
+	for i, u := range urls {
 		if errs[i] != nil {
 			resp.FailedResults = append(resp.FailedResults, FailedResult{URL: u, Error: errs[i].Error()})
 		} else {
 			resp.Results = append(resp.Results, ExtractResult{URL: u, RawContent: contents[i]})
 		}
 	}
-	resp.ResponseTime = secondsSince(start)
-	writeJSON(w, http.StatusOK, resp)
+	return resp
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -632,11 +645,8 @@ type principal struct {
 // allowed authenticates the caller, then applies its rate limit. It writes
 // the 401 or 429 response itself and returns false when the request must stop.
 func (s *Server) allowed(w http.ResponseWriter, r *http.Request, bodyKey string) (principal, bool) {
-	who, ok := s.authenticate(r, bodyKey)
+	who, ok := s.authenticated(w, r, bodyKey)
 	if !ok {
-		s.log.Warn("unauthorized request", "remote", s.clientIP(r), "path", r.URL.Path)
-		w.Header().Set("WWW-Authenticate", `Bearer realm="opensearch"`)
-		writeError(w, http.StatusUnauthorized, "Unauthorized: missing or invalid API key.")
 		return who, false
 	}
 	if rateLimited(w, s.limiter, who.id) {
@@ -644,6 +654,17 @@ func (s *Server) allowed(w http.ResponseWriter, r *http.Request, bodyKey string)
 		return who, false
 	}
 	return who, true
+}
+
+// authenticated is authenticate, but answers 401 itself on failure.
+func (s *Server) authenticated(w http.ResponseWriter, r *http.Request, bodyKey string) (principal, bool) {
+	who, ok := s.authenticate(r, bodyKey)
+	if !ok {
+		s.log.Warn("unauthorized request", "remote", s.clientIP(r), "path", r.URL.Path)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="quickeefly"`)
+		writeError(w, http.StatusUnauthorized, "Unauthorized: missing or invalid API key.")
+	}
+	return who, ok
 }
 
 // authenticate accepts, in order: a static key from API_KEYS or a user's
@@ -714,13 +735,18 @@ func (s *Server) keyIndex(k string) int {
 	return found
 }
 
-// recordUsage stores one call for the caller's dashboard. It runs after the
-// response, in the background: usage is best effort and must not slow the API.
+// recordUsage is logUsage for a deferred call: it reads the response status late.
 func (s *Server) recordUsage(who principal, endpoint string, sw *statusWriter, start time.Time) {
+	s.logUsage(who, endpoint, sw.status, start)
+}
+
+// logUsage stores one call for the caller's dashboard. It runs after the
+// response, in the background: usage is best effort and must not slow the API.
+func (s *Server) logUsage(who principal, endpoint string, status int, start time.Time) {
 	if s.db == nil || who.userID == 0 {
 		return
 	}
-	status, ms := sw.status, int(time.Since(start).Milliseconds())
+	ms := int(time.Since(start).Milliseconds())
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

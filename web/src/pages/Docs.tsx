@@ -13,7 +13,7 @@ import { mono } from "../theme";
 const nav: { group: string; items: [id: string, label: string][] }[] = [
   { group: "Getting started", items: [["overview", "Overview"], ["quickstart", "Quickstart"], ["authentication", "Authentication"]] },
   { group: "API reference", items: [["search", "Search"], ["extract", "Extract"], ["health", "Health"], ["errors", "Errors"], ["rate-limits", "Rate limits"]] },
-  { group: "Guides", items: [["search-depth", "Basic vs advanced search"], ["agents", "Using with AI agents"], ["openapi", "OpenAPI spec"]] },
+  { group: "Guides", items: [["search-depth", "Basic vs advanced search"], ["mcp", "Connect with MCP"], ["agents", "Using with AI agents"], ["openapi", "OpenAPI spec"]] },
 ];
 const ids = nav.flatMap((g) => g.items.map(([id]) => id));
 
@@ -73,6 +73,21 @@ const errors: [status: string, when: ReactNode][] = [
   ["503", <><C>/health</C> only: the search backend or the database is down.</>],
   ["504", "The request ran out of time (90 seconds by default). Try fewer results, or basic search."],
 ];
+
+const mcpSnippets = (origin: string): Snippet[] => {
+  const url = `${origin}/mcp`;
+  const headers = { Authorization: "Bearer YOUR_API_KEY" };
+  const json = (v: unknown) => JSON.stringify(v, null, 2);
+  return [
+    { label: "Claude Code", code: `claude mcp add --transport http quickeefly ${url} \\
+  --header "Authorization: Bearer YOUR_API_KEY"` },
+    { label: "Cursor (~/.cursor/mcp.json)", code: json({ mcpServers: { quickeefly: { url, headers } } }) },
+    { label: "VS Code (.vscode/mcp.json)", code: json({ servers: { quickeefly: { type: "http", url, headers } } }) },
+    { label: "Other apps", code: `URL:        ${url}
+Transport:  Streamable HTTP
+Header:     Authorization: Bearer YOUR_API_KEY` },
+  ];
+};
 
 // ---- page ----
 
@@ -159,7 +174,7 @@ const { results, failed_results } = await resp.json();` },
           </Stack>
 
           <Section id="overview" title="Overview">
-            <P>The API has three endpoints. Requests and responses are JSON.</P>
+            <P>The API has three endpoints. Requests and responses are JSON. AI apps can also <A href="#mcp">connect with MCP</A>, without any code.</P>
             <SimpleTable head={["Endpoint", "What it does"]} rows={[
               [<Endpoint method="POST" path="/search" />, "Search the web and get ranked results, page content, images and an optional answer."],
               [<Endpoint method="POST" path="/extract" />, "Get the main content of up to 20 web pages, as markdown or text."],
@@ -187,10 +202,10 @@ const { results, failed_results } = await resp.json();` },
           </Section>
 
           <Section id="authentication" title="Authentication">
-            <P>Every call to <C>/search</C> and <C>/extract</C> needs an API key. Send it as a Bearer token:</P>
+            <P>Every call to <C>/search</C>, <C>/extract</C> and <C>/mcp</C> needs an API key. Send it as a Bearer token:</P>
             <CodeBlock snippets={[{ label: "Header", code: "Authorization: Bearer os_your_api_key" }]} />
             <P>
-              If your client can't set headers, put the key in the JSON body as <C>"api_key"</C> instead.
+              If your client can't set headers, put the key in the JSON body of <C>/search</C> or <C>/extract</C> as <C>"api_key"</C> instead.
             </P>
             <Bullets items={[
               <>Create and revoke keys under <RouterLink to="/dashboard/keys">API keys</RouterLink>. You can have up to 20 active keys.</>,
@@ -319,9 +334,30 @@ def search(body, key, retries=3):
             </Note>
           </Section>
 
+          <Section id="mcp" title="Connect with MCP">
+            <P>
+              {brand.name} is also an MCP server (Model Context Protocol), so AI apps can search the web and read pages by
+              themselves. Create a <RouterLink to="/dashboard/keys">key</RouterLink> for each app, then add the server:
+            </P>
+            <CodeBlock snippets={mcpSnippets(origin)} />
+            <Box sx={{ mt: 2 }} />
+            <P>The app gets two tools:</P>
+            <SimpleTable head={["Tool", "What it does"]} rows={[
+              [<C>web_search</C>, <>Searches the web and returns the best passages of each page. Takes the same <C>query</C>, <C>search_depth</C>, <C>topic</C>, <C>time_range</C>, <C>max_results</C> and domain filters as <A href="#search">Search</A>, but <C>search_depth</C> is <C>advanced</C> and <C>max_results</C> is 2 unless set.</>],
+              [<C>read_pages</C>, <>Returns up to 20 pages as Markdown. Long pages are cut to 50,000 characters, shared between the pages. Set <C>max_characters</C> to change the limit per page.</>],
+            ]} />
+            <Bullets items={[
+              "The server tells the model to search once per question with 2 results, to read pages only when you ask, to answer in under 100 words, and not to search for the date or time. Your app's own instructions can override this.",
+              "The transport is streamable HTTP. The app must be able to send the Authorization header: OAuth sign-in is not supported.",
+              "Each tool call counts towards your rate limit and appears in your usage, like a normal request.",
+              <>Apps that run elsewhere need this site on a public HTTPS address. <C>localhost</C> only works for apps on the same machine.</>,
+            ]} />
+            <Note kind="warn">Web pages can contain text that tries to give your agent orders. Review what an agent does before it acts on what it read.</Note>
+          </Section>
+
           <Section id="agents" title="Using with AI agents">
             <P>
-              Give your agent a <C>web_search</C> tool that calls <C>/search</C>. This tool definition uses JSON Schema,
+              If your agent supports MCP, <A href="#mcp">connect it that way</A>. Otherwise, give your agent a <C>web_search</C> tool that calls <C>/search</C>. This tool definition uses JSON Schema,
               which most LLM APIs and agent frameworks accept:
             </P>
             <CodeBlock snippets={[{ label: "Tool definition", code: JSON.stringify({

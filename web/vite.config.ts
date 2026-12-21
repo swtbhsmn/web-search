@@ -18,6 +18,8 @@ export default defineConfig({
       "/api": api,
       "/search": api,
       "/extract": api,
+      "/mcp": api,
+      "/.well-known": api,
       "/health": api,
       "/swagger": api,
       "/openapi.json": api,
