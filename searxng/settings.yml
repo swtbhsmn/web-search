@@ -1,4 +1,4 @@
-# Minimal SearXNG config: start from the defaults, enable the JSON API.
+# SearXNG config: start from the defaults, enable the JSON API.
 use_default_settings: true
 
 server:
@@ -9,7 +9,33 @@ server:
   image_proxy: false
 
 search:
-  safe_search: 0
+  # 1 = moderate: keeps adult pages out of ordinary results.
+  safe_search: 1
   formats:
     - html
     - json
+
+outgoing:
+  # The default 3 s drops slower engines that would have answered.
+  request_timeout: 5.0
+
+# Search engines. The defaults leave only DuckDuckGo for general web search,
+# and it answers bursts of queries from one server with a CAPTCHA: then every
+# search came back empty. Tested from this server (Dec 2026):
+#   yahoo, mojeek      good results                 -> turned on
+#   google, qwant,
+#   startpage          "access denied" or CAPTCHA   -> left off
+#   bing               unrelated and adult pages    -> left off
+#   brave              broken links (http:///go/…)  -> left off
+#   google cse         needs an API key             -> turned off
+# Engines can start blocking this server later: the API logs
+# "search engines failed" with the reason when they do.
+engines:
+  - name: yahoo
+    disabled: false
+  - name: mojeek
+    inactive: false
+  - name: google cse
+    inactive: true
+  - name: yahoo news
+    inactive: false

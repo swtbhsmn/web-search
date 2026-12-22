@@ -71,3 +71,19 @@ func TestScore(t *testing.T) {
 		t.Errorf("prior range wrong")
 	}
 }
+
+func TestPlainLinks(t *testing.T) {
+	cases := map[string]string{
+		`[England](https://en.wikipedia.org/wiki/England "England team") advanced.[\[7\]](https://e.org/#cite-7)`: "England advanced.",
+		`See [Go (language)](https://en.wikipedia.org/wiki/Go_(programming_language)) docs`:                       "See Go (language) docs",
+		`![logo](/img/a.png) Title and ![](x.png)text`:                                                            " Title and text",
+		`- [Home](/) - [Docs](/docs)`:                     "- Home - Docs",
+		"plain [brackets] and (parentheses) stay":         "plain [brackets] and (parentheses) stay",
+		`Water boils at 100 °C.\[3\] It freezes at 0 °C.`: "Water boils at 100 °C. It freezes at 0 °C.",
+	}
+	for in, want := range cases {
+		if got := PlainLinks(in); got != want {
+			t.Errorf("PlainLinks(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+}

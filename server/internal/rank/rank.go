@@ -3,6 +3,7 @@ package rank
 
 import (
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -158,6 +159,24 @@ func Chunk(text string, size int) []string {
 	}
 	flush()
 	return chunks
+}
+
+var (
+	mdImage    = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
+	mdLink     = regexp.MustCompile(`\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)`)
+	mdFootnote = regexp.MustCompile(`\[\\\[\d+\\\]\]\([^)]*\)|\\\[\d+\\\]`) // Wikipedia's [\[7\]](#cite) and \[7\]
+	spaces     = regexp.MustCompile(`[ \t]{2,}`)
+)
+
+// PlainLinks removes images, link targets and footnote marks from markdown,
+// keeping link text. It is a plain text filter: a link inside a code span is
+// changed too, which is rare in the prose that passages come from. Passages read better without them and use fewer tokens,
+// and URLs no longer count as words when scoring.
+func PlainLinks(md string) string {
+	md = mdImage.ReplaceAllString(md, "")
+	md = mdFootnote.ReplaceAllString(md, "")
+	md = mdLink.ReplaceAllString(md, "$1")
+	return spaces.ReplaceAllString(md, " ")
 }
 
 // hardSplit cuts s into pieces of at most size runes, preferring to cut at

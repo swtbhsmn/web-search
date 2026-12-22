@@ -13,7 +13,7 @@ The service gives AI agents and RAG pipelines one HTTP API for web search and pa
 - **`GET /health`** reports whether the search backend is up and whether answers are enabled.
 
 It runs on your own hardware and does not need a paid search API. Search results come from
-SearXNG, a self-hosted metasearch engine that queries public engines such as DuckDuckGo and Google.
+SearXNG, a self-hosted metasearch engine that queries public engines such as Yahoo, Mojeek and DuckDuckGo.
 
 ## 2. Architecture
 
@@ -76,7 +76,7 @@ flowchart LR
 | `internal/auth` | bcrypt password hashing, random session tokens and API keys, SHA-256 token hashing. |
 | `internal/store` | Postgres access: users, sessions, API keys and usage. Applies `schema.sql` on start under an advisory lock. |
 | `web/` | React single-page app (Vite, MUI, lucide-react) and the nginx image that serves it and proxies the API. |
-| `internal/searx` | Calls the SearXNG JSON API (`/search?format=json`) and its `/healthz` endpoint. |
+| `internal/searx` | Calls the SearXNG JSON API (`/search?format=json`) and its `/healthz` endpoint. Caches non-empty answers for 5 minutes and logs engines that fail. |
 | `internal/extract` | Builds the HTTP clients, including the SSRF guard. Downloads a page, decodes its charset, extracts the main content with readability, converts it to markdown or text, and caches the result. |
 | `internal/rank` | Splits text into chunks, scores them with BM25, and blends scores into one result score. |
 | `internal/answer` | Sends the top results to an OpenAI-compatible `/chat/completions` endpoint and returns a cited answer. |

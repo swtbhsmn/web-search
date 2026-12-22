@@ -154,13 +154,16 @@ For the full high-level design, with architecture and workflow diagrams, see [do
 
 1. **Search.** The service queries SearXNG with `categories=general`, or `news` when `topic` is `news`. It asks for
    twice `max_results` so re-ranking has room, and also fetches page 2 when `max_results > 8`.
+   Non-empty answers are cached for 5 minutes, so repeated queries don't make the engines block this
+   server. Which engines SearXNG uses is set in [searxng/settings.yml](searxng/settings.yml); the API logs
+   `search engines failed` when one stops answering.
 2. **Filter.** URLs are deduplicated. `include_domains` adds `site:` operators to the query,
    and both domain lists are then checked against each result. Subdomains match, and `www.` is ignored.
 3. **Fetch** (`advanced` or `include_raw_content`). All result pages are fetched in parallel (16 at a time, 8 s
    timeout, at most 3 MB each, HTML only). [go-readability](https://github.com/go-shiori/go-readability)
    strips menus and footers, and [html-to-markdown](https://github.com/JohannesKaufmann/html-to-markdown)
    converts the rest. Extracted pages are cached in an LRU (2000 entries, 15 min TTL).
-4. **Chunk** (`advanced`). Each page is split into ~600-character chunks along paragraph breaks.
+4. **Chunk** (`advanced`). Link targets, images and footnote marks are removed (link text stays). Each page is split into ~600-character chunks along paragraph breaks.
    The top `chunks_per_source` chunks by BM25 are kept, in document order, and joined with `\n...\n`.
 5. **Score.** `score = 0.4 × rank prior (1.0 → 0.5) + 0.6 × (1 − e^(−BM25/5))`, rounded to 4 decimals,
    where BM25 is computed over all candidates. Results are sorted by score.

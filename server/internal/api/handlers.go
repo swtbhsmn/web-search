@@ -56,7 +56,7 @@ func New(cfg config.Config, log *slog.Logger, db *store.Store) *Server {
 	return &Server{
 		cfg:         cfg,
 		log:         log,
-		searx:       &searx.Client{BaseURL: cfg.SearxngURL, HTTP: backends},
+		searx:       searx.NewClient(cfg.SearxngURL, backends, log, 1000, 5*time.Minute),
 		pages:       extract.New(web, cfg.FetchTimeout, cfg.MaxPageBytes, cfg.CacheSize, cfg.CacheTTL),
 		llm:         &answer.Client{BaseURL: cfg.LLMBaseURL, APIKey: cfg.LLMAPIKey, Model: cfg.LLMModel, HTTP: backends},
 		db:          db,
@@ -508,7 +508,7 @@ collect:
 	for i, c := range cands {
 		if c.state == fetched {
 			if p.advanced {
-				chunks := rank.TopChunks(p.query, rank.Chunk(c.page, s.cfg.ChunkSize), p.chunksPerSource)
+				chunks := rank.TopChunks(p.query, rank.Chunk(rank.PlainLinks(c.page), s.cfg.ChunkSize), p.chunksPerSource)
 				c.Content = strings.Join(chunks, "\n...\n")
 			}
 			if p.rawContent {
